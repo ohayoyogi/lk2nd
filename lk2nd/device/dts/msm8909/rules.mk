@@ -9,6 +9,7 @@ QCDTBS += \
 	$(LOCAL_DIR)/msm8909-1gb-qrd-skue.dtb \
 	$(LOCAL_DIR)/msm8909-huawei-scale.dtb \
 	$(LOCAL_DIR)/msm8909-mtp.dtb \
+	$(LOCAL_DIR)/msm8909-pm8916-mtp.dtb \
 	$(LOCAL_DIR)/msm8909-zte-sapphire.dtb \
 
 ADTBS += \

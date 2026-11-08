@@ -113,7 +113,7 @@ int ext2_get_indirect_block_pointer_cache_block(ext2_t *ext2, struct ext2_inode 
         }
 
         if (current_block == 0) {
-            err = -1;
+            err = 1;
             goto error;
         }
 
@@ -142,7 +142,7 @@ error:
 }
 
 /* translate a file block to a physical block */
-static blocknum_t file_block_to_fs_block(ext2_t *ext2, struct ext2_inode *inode, uint fileblock)
+static blocknum_t legacy_block(ext2_t *ext2, struct ext2_inode *inode, uint fileblock)
 {
     int err;
     blocknum_t block;
@@ -151,7 +151,8 @@ static blocknum_t file_block_to_fs_block(ext2_t *ext2, struct ext2_inode *inode,
 
     uint32_t pos[4];
     uint32_t level = 0;
-    ext2_calculate_block_pointer_pos(ext2, fileblock, &level, pos);
+    if (ext2_calculate_block_pointer_pos(ext2, fileblock, &level, pos) < 0)
+        return (blocknum_t)-1;
 
     LTRACEF("level %d, pos 0x%x 0x%x 0x%x 0x%x\n", level, pos[0], pos[1], pos[2], pos[3]);
 
@@ -164,6 +165,8 @@ static blocknum_t file_block_to_fs_block(ext2_t *ext2, struct ext2_inode *inode,
         blocknum_t phys_block;
         err = ext2_get_indirect_block_pointer_cache_block(ext2, inode, &ind_table, level, pos, &phys_block);
         if (err < 0)
+            return (blocknum_t)-1;
+        if (err > 0)
             return 0;
 
         /* dereference the final entry in the final table */
@@ -179,98 +182,126 @@ static blocknum_t file_block_to_fs_block(ext2_t *ext2, struct ext2_inode *inode,
     return block;
 }
 
-ssize_t ext2_read_inode(ext2_t *ext2, struct ext2_inode *inode, void *_buf, off_t offset, size_t len)
+/* Parse little-endian extent records without relying on structure alignment. */
+static uint16_t ex16(const uint8_t *p)
 {
-    int err = 0;
-    size_t bytes_read = 0;
-    uint8_t *buf = _buf;
+    return p[0] | (uint16_t)p[1] << 8;
+}
 
-    /* calculate the file size */
-    off_t file_size = ext2_file_len(ext2, inode);
+static uint32_t ex32(const uint8_t *p)
+{
+    return ex16(p) | (uint32_t)ex16(p + 2) << 16;
+}
 
-    LTRACEF("inode %p, offset %lld, len %zd, file_size %lld\n", inode, offset, len, file_size);
+/* 0 is a hole, UINT32_MAX is an error (not a valid block on supported volumes). */
+static blocknum_t extent_block(ext2_t *fs, struct ext2_inode *inode, uint32_t logical)
+{
+    const uint8_t *node = (const uint8_t *)inode->i_block;
+    uint8_t *buffer = NULL;
+    size_t size = sizeof(inode->i_block);
+    unsigned int depth = ex16(node + 6), expected = depth;
+    blocknum_t result = (blocknum_t)-1;
 
-    /* trim the read */
-    if (offset > file_size)
+    if (depth > 5)
+        return result;
+    for (;;) {
+        unsigned int count = ex16(node + 2), max = ex16(node + 4), i;
+        const uint8_t *chosen = NULL;
+        uint32_t previous = 0;
+        if (ex16(node) != EXT4_EXT_MAGIC || ex16(node + 6) != expected ||
+            !max || max > (size - 12) / 12 || count > max)
+            break;
+        for (i = 0; i < count; i++) {
+            const uint8_t *record = node + 12 + i * 12;
+            uint32_t start = ex32(record);
+            if (i && start <= previous)
+                goto out;
+            previous = start;
+            if (start <= logical)
+                chosen = record;
+        }
+        if (!chosen) {
+            result = 0;
+            break;
+        }
+        if (!expected) {
+            uint32_t start = ex32(chosen), length = ex16(chosen + 4);
+            uint32_t blocks = length > 32768 ? length - 32768 : length;
+            uint32_t physical = ex32(chosen + 8);
+            if (!length)
+                break;
+            if (logical - start >= blocks || length > 32768) {
+                result = 0;
+                break;
+            }
+            if (ex16(chosen + 6) || !physical ||
+                (uint64_t)physical + blocks > fs->sb.s_blocks_count)
+                break;
+            result = physical + logical - start;
+            break;
+        }
+        uint32_t child = ex32(chosen + 4);
+        if (ex16(chosen + 8) || !child || child >= fs->sb.s_blocks_count)
+            break;
+        if (!buffer) {
+            buffer = malloc(EXT2_BLOCK_SIZE(fs->sb));
+            if (!buffer)
+                break;
+        }
+        if (ext2_read_block(fs, buffer, child) < 0)
+            break;
+        node = buffer;
+        size = EXT2_BLOCK_SIZE(fs->sb);
+        expected--;
+    }
+out:
+    free(buffer);
+    return result;
+}
+
+static blocknum_t file_block_to_fs_block(ext2_t *fs, struct ext2_inode *inode, uint fileblock)
+{
+    if (inode->i_flags & EXT4_EXTENTS_FL)
+        return extent_block(fs, inode, fileblock);
+    return legacy_block(fs, inode, fileblock);
+}
+
+ssize_t ext2_read_inode(ext2_t *fs, struct ext2_inode *inode, void *buf,
+                        off_t offset, size_t len)
+{
+    off_t size = ext2_file_len(fs, inode);
+    size_t done = 0, bs = EXT2_BLOCK_SIZE(fs->sb);
+    uint8_t *temp;
+    if (offset < 0 || size < 0)
+        return -1;
+    if (offset >= size)
         return 0;
-    if (offset + len >= file_size)
-        len = file_size - offset;
-    if (len == 0)
-        return 0;
-
-    /* calculate the starting file block */
-    uint file_block = offset / EXT2_BLOCK_SIZE(ext2->sb);
-
-    /* handle partial first block */
-    if ((offset % EXT2_BLOCK_SIZE(ext2->sb)) != 0) {
-        uint8_t temp[EXT2_BLOCK_SIZE(ext2->sb)];
-
-        /* calculate the block and read it */
-        blocknum_t phys_block = file_block_to_fs_block(ext2, inode, file_block);
-        if (phys_block == 0) {
-            memset(temp, 0, EXT2_BLOCK_SIZE(ext2->sb));
-        } else {
-            ext2_read_block(ext2, temp, phys_block);
-        }
-
-        /* copy out what we need */
-        size_t block_offset = offset % EXT2_BLOCK_SIZE(ext2->sb);
-        size_t tocopy = MIN(len, EXT2_BLOCK_SIZE(ext2->sb) - block_offset);
-        memcpy(buf, temp + block_offset, tocopy);
-
-        /* increment our stuff */
-        file_block++;
-        len -= tocopy;
-        bytes_read += tocopy;
-        buf += tocopy;
+    if (len > (uint64_t)(size - offset))
+        len = size - offset;
+    temp = malloc(bs);
+    if (!temp)
+        return -1;
+    while (done < len) {
+        uint64_t logical = (uint64_t)offset / bs;
+        size_t within = offset % bs;
+        size_t amount = MIN(len - done, bs - within);
+        blocknum_t physical;
+        if (logical > 0xffffffffU)
+            goto fail;
+        physical = file_block_to_fs_block(fs, inode, logical);
+        if (physical == (blocknum_t)-1 || physical >= fs->sb.s_blocks_count)
+            goto fail;
+        if (!physical)
+            memset(temp, 0, bs);
+        else if (ext2_read_block(fs, temp, physical) < 0)
+            goto fail;
+        memcpy((uint8_t *)buf + done, temp + within, amount);
+        done += amount;
+        offset += amount;
     }
-
-    /* handle middle blocks */
-    while (len >= EXT2_BLOCK_SIZE(ext2->sb)) {
-        /* calculate the block and read it */
-        blocknum_t phys_block = file_block_to_fs_block(ext2, inode, file_block);
-        blocknum_t count_cont_blks = 1;
-        blocknum_t max_blocks = len / EXT2_BLOCK_SIZE(ext2->sb);
-        if (phys_block == 0) {
-            memset(buf, 0, EXT2_BLOCK_SIZE(ext2->sb));
-        } else {
-	    if ((addr_t)buf % CACHE_LINE) {
-	        ext2_read_block(ext2, buf, phys_block);
-	    } else {
-                while (count_cont_blks < max_blocks && file_block_to_fs_block(ext2, inode, file_block + count_cont_blks) == phys_block + count_cont_blks) {
-                    count_cont_blks++;
-                }
-                bio_read(ext2->dev, buf, EXT2_BLOCK_SIZE(ext2->sb) * phys_block, EXT2_BLOCK_SIZE(ext2->sb) * count_cont_blks);
-	    }
-        }
-
-        /* increment our stuff */
-        file_block += count_cont_blks;
-        len -= EXT2_BLOCK_SIZE(ext2->sb) * count_cont_blks;
-        bytes_read += EXT2_BLOCK_SIZE(ext2->sb) * count_cont_blks;
-        buf += EXT2_BLOCK_SIZE(ext2->sb) * count_cont_blks;
-    }
-
-    /* handle partial last block */
-    if (len > 0) {
-        uint8_t temp[EXT2_BLOCK_SIZE(ext2->sb)];
-
-        /* calculate the block and read it */
-        blocknum_t phys_block = file_block_to_fs_block(ext2, inode, file_block);
-        if (phys_block == 0) {
-            memset(temp, 0, EXT2_BLOCK_SIZE(ext2->sb));
-        } else {
-            ext2_read_block(ext2, temp, phys_block);
-        }
-
-        /* copy out what we need */
-        memcpy(buf, temp, len);
-
-        /* increment our stuff */
-        bytes_read += len;
-    }
-
-    LTRACEF("err %d, bytes_read %zu\n", err, bytes_read);
-
-    return (err < 0) ? err : (ssize_t)bytes_read;
+    free(temp);
+    return done;
+fail:
+    free(temp);
+    return -1;
 }

@@ -109,104 +109,95 @@ static void endian_swap_group_desc(struct ext2_group_desc *gd)
     LE16SWAP(gd->bg_used_dirs_count);
 }
 
+/* This driver never writes or replays the journal. Unknown layouts fail closed. */
 status_t ext2_mount(bdev_t *dev, fscookie **cookie)
 {
-    int err;
+    int err = -1;
+    unsigned int i;
+    ext2_t *ext2 = calloc(1, sizeof(*ext2));
+    struct ext2_super_block *sb;
+    uint32_t bs, ds, incompat, ro;
+    uint64_t groups;
+    uint8_t desc[64];
+    void *raw = NULL;
 
-    LTRACEF("dev %p\n", dev);
-
-    ext2_t *ext2 = malloc(sizeof(ext2_t));
+    if (!ext2)
+        return -1;
     ext2->dev = dev;
-
-    struct ext2_super_block *sb = memalign(CACHE_LINE,
-                                           ROUNDUP(sizeof(struct ext2_super_block), CACHE_LINE));
-
-    err = bio_read(dev, sb, 1024, sizeof(struct ext2_super_block));
-    if (err < 0) {
-        free(sb);
-        goto err;
+    sb = &ext2->sb;
+    raw = memalign(CACHE_LINE, ROUNDUP(sizeof(*sb), CACHE_LINE));
+    if (!raw || bio_read(dev, raw, 1024, sizeof(*sb)) != sizeof(*sb))
+        goto fail;
+    memcpy(sb, raw, sizeof(*sb));
+    free(raw);
+    raw = NULL;
+    endian_swap_superblock(sb);
+    incompat = sb->s_feature_incompat;
+    ro = sb->s_feature_ro_compat;
+    if (sb->s_magic == EXT2_SUPER_MAGIC && (incompat & EXT3_FEATURE_INCOMPAT_RECOVER)) {
+        dprintf(INFO, "ext4: journal recovery required; cleanly unmount in Linux first\n");
+        goto fail;
     }
-
-    memcpy(&ext2->sb, sb, sizeof(struct ext2_super_block));
-    free(sb);
-
-    endian_swap_superblock(&ext2->sb);
-
-    /* see if the superblock is good */
-    if (ext2->sb.s_magic != EXT2_SUPER_MAGIC) {
-        err = -1;
-        return err;
-    }
-
-    /* calculate group count, rounded up */
-    ext2->s_group_count = (ext2->sb.s_blocks_count + ext2->sb.s_blocks_per_group - 1) / ext2->sb.s_blocks_per_group;
-
-    /* print some info */
-    LTRACEF("rev level %d\n", ext2->sb.s_rev_level);
-    LTRACEF("compat features 0x%x\n", ext2->sb.s_feature_compat);
-    LTRACEF("incompat features 0x%x\n", ext2->sb.s_feature_incompat);
-    LTRACEF("ro compat features 0x%x\n", ext2->sb.s_feature_ro_compat);
-    LTRACEF("block size %d\n", EXT2_BLOCK_SIZE(ext2->sb));
-    LTRACEF("inode size %d\n", EXT2_INODE_SIZE(ext2->sb));
-    LTRACEF("block count %d\n", ext2->sb.s_blocks_count);
-    LTRACEF("blocks per group %d\n", ext2->sb.s_blocks_per_group);
-    LTRACEF("group count %d\n", ext2->s_group_count);
-    LTRACEF("inodes per group %d\n", ext2->sb.s_inodes_per_group);
-
-    /* we only support dynamic revs */
-    if (ext2->sb.s_rev_level > EXT2_DYNAMIC_REV) {
-        err = -2;
-        return err;
-    }
-
-    /* make sure it doesn't have any ro features we don't support */
-    if (ext2->sb.s_feature_ro_compat & ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER|EXT2_FEATURE_RO_COMPAT_LARGE_FILE)) {
-        err = -3;
-        return err;
-    }
-
-    /* read in all the group descriptors */
-    size_t gd_size = sizeof(struct ext2_group_desc) * ext2->s_group_count;
-    ext2->gd = memalign(CACHE_LINE, ROUNDUP(gd_size, CACHE_LINE));
-    err = bio_read(ext2->dev, (void *)ext2->gd,
-                   (EXT2_BLOCK_SIZE(ext2->sb) == 4096) ? 4096 : 2048,
-                   gd_size);
-    if (err < 0) {
-        err = -4;
-        return err;
-    }
-
-    int i;
-    for (i=0; i < ext2->s_group_count; i++) {
+    /* filetype, extents, 64bit, flex_bg; RECOVER deliberately excluded. */
+    if (sb->s_magic != EXT2_SUPER_MAGIC || sb->s_rev_level > EXT2_DYNAMIC_REV ||
+        (incompat & ~EXT4_BOOT_INCOMPAT_SUPP) || (ro & ~EXT4_BOOT_RO_COMPAT_SUPP) ||
+        sb->s_log_block_size > 2 || !sb->s_blocks_per_group ||
+        !sb->s_inodes_per_group || !sb->s_blocks_count)
+        goto fail;
+    bs = EXT2_BLOCK_SIZE(*sb);
+    /* bcache uses 32-bit block numbers. 64bit descriptors are supported,
+     * but volumes with more than 2^32-1 blocks are explicitly rejected. */
+    if ((incompat & EXT4_FEATURE_INCOMPAT_64BIT) && LE32(sb->s_blocks_count_hi))
+        goto fail;
+    ds = (incompat & EXT4_FEATURE_INCOMPAT_64BIT) ? LE16(sb->s_desc_size) : 32;
+    if ((ds != 32 && ds != 64) || ((incompat & EXT4_FEATURE_INCOMPAT_64BIT) && ds != 64) ||
+        EXT2_INODE_SIZE(*sb) < sizeof(struct ext2_inode) ||
+        EXT2_INODE_SIZE(*sb) > bs ||
+        (EXT2_INODE_SIZE(*sb) & (EXT2_INODE_SIZE(*sb) - 1)) ||
+        sb->s_first_data_block != (bs == 1024) ||
+        (uint64_t)sb->s_blocks_count * bs > (uint64_t)dev->size)
+        goto fail;
+    groups = ((uint64_t)sb->s_blocks_count - sb->s_first_data_block +
+              sb->s_blocks_per_group - 1) / sb->s_blocks_per_group;
+    if (!groups || groups > 0x7fffffffU / sizeof(*ext2->gd))
+        goto fail;
+    if (sb->s_blocks_per_group > bs * 8 || sb->s_inodes_per_group > bs * 8 ||
+        (uint64_t)sb->s_inodes_count > groups * sb->s_inodes_per_group)
+        goto fail;
+    ext2->s_group_count = groups;
+    ext2->gd = calloc(groups, sizeof(*ext2->gd));
+    if (!ext2->gd)
+        goto fail;
+    for (i = 0; i < groups; i++) {
+        off_t offset = (off_t)(sb->s_first_data_block + 1) * bs + (off_t)i * ds;
+        if (bio_read(dev, desc, offset, ds) != (ssize_t)ds)
+            goto fail;
+        /* high inode-table address in a 64-byte descriptor */
+        if (ds == 64 && (desc[40] || desc[41] || desc[42] || desc[43]))
+            goto fail;
+        memcpy(&ext2->gd[i], desc, sizeof(*ext2->gd));
         endian_swap_group_desc(&ext2->gd[i]);
-        LTRACEF("group %d:\n", i);
-        LTRACEF("\tblock bitmap %d\n", ext2->gd[i].bg_block_bitmap);
-        LTRACEF("\tinode bitmap %d\n", ext2->gd[i].bg_inode_bitmap);
-        LTRACEF("\tinode table %d\n", ext2->gd[i].bg_inode_table);
-        LTRACEF("\tfree blocks %d\n", ext2->gd[i].bg_free_blocks_count);
-        LTRACEF("\tfree inodes %d\n", ext2->gd[i].bg_free_inodes_count);
-        LTRACEF("\tused dirs %d\n", ext2->gd[i].bg_used_dirs_count);
+        if (!ext2->gd[i].bg_inode_table ||
+            (uint64_t)ext2->gd[i].bg_inode_table +
+            ((uint64_t)sb->s_inodes_per_group * EXT2_INODE_SIZE(*sb) + bs - 1) / bs >
+            sb->s_blocks_count)
+            goto fail;
     }
-
-    /* initialize the block cache */
-    ext2->cache = bcache_create(ext2->dev, EXT2_BLOCK_SIZE(ext2->sb), 4);
-
-    /* load the first inode */
+    ext2->cache = bcache_create(dev, bs, 4);
+    if (!ext2->cache)
+        goto fail;
     err = ext2_load_inode(ext2, EXT2_ROOT_INO, &ext2->root_inode);
     if (err < 0)
-        goto err;
-
-//  TRACE("successfully mounted volume\n");
-
+        goto fail;
     *cookie = (fscookie *)ext2;
-
     return 0;
-
-err:
-    LTRACEF("exiting with err code %d\n", err);
-
+fail:
+    free(raw);
+    if (ext2->cache)
+        bcache_destroy(ext2->cache);
+    free(ext2->gd);
     free(ext2);
-    return err;
+    return err < 0 ? err : -1;
 }
 
 status_t ext2_unmount(fscookie *cookie)
@@ -241,6 +232,9 @@ int ext2_load_inode(ext2_t *ext2, inodenum_t num, struct ext2_inode *inode)
     int err;
 
     LTRACEF("num %d, inode %p\n", num, inode);
+
+    if (!num || num > ext2->sb.s_inodes_count)
+        return -1;
 
     blocknum_t bnum;
     size_t block_offset;

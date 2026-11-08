@@ -53,17 +53,21 @@ static int ext2_dir_lookup(ext2_t *ext2, struct ext2_inode *dir_inode, const cha
         /* walk through the directory entries, looking for the one that matches */
         struct ext2_dir_entry_2 *ent;
         uint pos = 0;
-        while (pos < EXT2_BLOCK_SIZE(ext2->sb)) {
+        while (pos + 8 <= (uint)err) {
             ent = (struct ext2_dir_entry_2 *)&buf[pos];
 
             LTRACEF("ent %d:%d: inode 0x%x, reclen %d, namelen %d\n",
                     file_blocknum, pos, LE32(ent->inode), LE16(ent->rec_len), ent->name_len/* , ent->name*/);
 
             /* sanity check the record length */
-            if (LE16(ent->rec_len) == 0)
-                break;
+            if (LE16(ent->rec_len) < 8 || (LE16(ent->rec_len) & 3) ||
+                LE16(ent->rec_len) > (uint)err - pos ||
+                ent->name_len > LE16(ent->rec_len) - 8) {
+                free(buf);
+                return -1;
+            }
 
-            if (ent->name_len == namelen && memcmp(name, ent->name, ent->name_len) == 0) {
+            if (LE32(ent->inode) && ent->name_len == namelen && memcmp(name, ent->name, ent->name_len) == 0) {
                 // match
                 *inum = LE32(ent->inode);
                 LTRACEF("match: inode %d\n", *inum);
@@ -230,28 +234,34 @@ status_t ext2_open_directory(fscookie *cookie, const char *path, dircookie **dco
 	return 0;
 }
 
-status_t ext2_read_directory(dircookie *dircookie, struct dirent *ent) {
-	struct ext2_dir_entry_2 direntry;
-	int ret;
-
-	ext2_dir_t *dir = (ext2_dir_t *)dircookie;
-
-	if (dir->offset >= dir->length)
-		return ERR_NOT_FOUND;
-
-	ret = ext2_read_inode(dir->file->ext2, &dir->file->inode, &direntry, dir->offset, sizeof(struct ext2_dir_entry_2));
-	if (ret < 0)
-		return ret;
-
-	if (direntry.name_len > (FS_MAX_FILE_LEN - 1))
-		direntry.name_len = FS_MAX_FILE_LEN - 1;
-
-	memcpy(ent->name, direntry.name, direntry.name_len);
-	ent->name[direntry.name_len] = '\0';
-
-	dir->offset += direntry.rec_len;
-
-	return 0;
+status_t ext2_read_directory(dircookie *cookie, struct dirent *ent) {
+    ext2_dir_t *dir = (ext2_dir_t *)cookie;
+    uint8_t header[8];
+    while (dir->offset < dir->length) {
+        uint16_t rec;
+        uint8_t len;
+        if (ext2_read_inode(dir->file->ext2, &dir->file->inode, header,
+                            dir->offset, 8) != 8)
+            return -1;
+        rec = header[4] | (uint16_t)header[5] << 8;
+        len = header[6];
+        size_t bs = EXT2_BLOCK_SIZE(dir->file->ext2->sb);
+        if (rec < 8 || (rec & 3) || rec > dir->length - dir->offset ||
+            rec > bs - dir->offset % bs || len > rec - 8)
+            return -1;
+        off_t pos = dir->offset;
+        dir->offset += rec;
+        if (!(header[0] | header[1] | header[2] | header[3]))
+            continue; /* unused entry or metadata_csum directory tail */
+        if (len >= FS_MAX_FILE_LEN)
+            len = FS_MAX_FILE_LEN - 1;
+        if (ext2_read_inode(dir->file->ext2, &dir->file->inode, ent->name,
+                            pos + 8, len) != len)
+            return -1;
+        ent->name[len] = 0;
+        return 0;
+    }
+    return ERR_NOT_FOUND;
 }
 
 status_t ext2_close_directory(dircookie *dircookie) {

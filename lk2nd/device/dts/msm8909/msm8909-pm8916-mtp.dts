@@ -10,6 +10,20 @@
 };
 
 &lk2nd {
+	kyocera-kyf31 {
+		model = "Kyocera Gratina 4G (KYF31)";
+		compatible = "kyocera,kyf31";
+		lk2nd,match-panel;
+
+		panel {
+			compatible = "kyocera,kyf31-panel", "lk2nd,panel";
+
+			qcom,mdss_dsi_kc_jdi_fwvga_video {
+				compatible = "kyocera,kyf31-jdi";
+			};
+		};
+	};
+
 	panasonic-fz-t1 {
 		model = "Panasonic Toughbook FZ-T1";
 		compatible = "panasonic,fz-t1";
@@ -26,4 +40,5 @@
 			};
 		};
 	};
+
 };

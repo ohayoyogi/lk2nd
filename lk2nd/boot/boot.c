@@ -23,7 +23,8 @@
 static void lk2nd_scan_devices(void)
 {
 	struct bdev_struct *bdevs = bio_get_bdevs();
-	char mountpoint[16];
+	char mountpoint[32];
+	char bootroot[40];
 	bdev_t *bdev;
 	int ret;
 
@@ -58,6 +59,9 @@ static void lk2nd_scan_devices(void)
 		}
 
 		lk2nd_try_extlinux(mountpoint);
+		snprintf(bootroot, sizeof(bootroot), "%s/boot", mountpoint);
+		lk2nd_try_extlinux(bootroot);
+		fs_unmount(mountpoint);
 	}
 
 	dprintf(INFO, "boot: Bootable file system not found. Reverting to android boot.\n");

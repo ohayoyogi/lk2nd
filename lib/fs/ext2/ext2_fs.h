@@ -282,10 +282,13 @@ struct ext2_super_block {
     uint32_t    s_hash_seed[4];     /* HTREE hash seed */
     uint8_t s_def_hash_version; /* Default hash version to use */
     uint8_t s_reserved_char_pad;
-    uint16_t    s_reserved_word_pad;
+    uint16_t    s_desc_size;
     uint32_t    s_default_mount_opts;
     uint32_t    s_first_meta_bg;    /* First metablock block group */
-    uint32_t    s_reserved[190];    /* Padding to the end of the block */
+    uint32_t    s_mkfs_time;
+    uint32_t    s_jnl_blocks[17];
+    uint32_t    s_blocks_count_hi;
+    uint32_t    s_reserved[171];    /* Padding to the end of the block */
 };
 
 /*
@@ -350,6 +353,25 @@ struct ext2_super_block {
 #define EXT3_FEATURE_INCOMPAT_JOURNAL_DEV   0x0008
 #define EXT2_FEATURE_INCOMPAT_META_BG       0x0010
 #define EXT2_FEATURE_INCOMPAT_ANY       0xffffffff
+
+/* ext4 layouts supported by the read-only boot filesystem driver. */
+#define EXT4_FEATURE_INCOMPAT_EXTENTS      0x0040
+#define EXT4_FEATURE_INCOMPAT_64BIT        0x0080
+#define EXT4_FEATURE_INCOMPAT_FLEX_BG      0x0200
+#define EXT4_FEATURE_RO_COMPAT_HUGE_FILE   0x0008
+#define EXT4_FEATURE_RO_COMPAT_GDT_CSUM    0x0010 /* uninit_bg */
+#define EXT4_FEATURE_RO_COMPAT_DIR_NLINK   0x0020
+#define EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE 0x0040
+#define EXT4_FEATURE_RO_COMPAT_METADATA_CSUM 0x0400
+#define EXT4_EXTENTS_FL                    0x00080000
+#define EXT4_EXT_MAGIC                     0xf30a
+#define EXT4_BOOT_INCOMPAT_SUPP (EXT2_FEATURE_INCOMPAT_FILETYPE | \
+    EXT4_FEATURE_INCOMPAT_EXTENTS | EXT4_FEATURE_INCOMPAT_64BIT | \
+    EXT4_FEATURE_INCOMPAT_FLEX_BG)
+#define EXT4_BOOT_RO_COMPAT_SUPP (EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | \
+    EXT2_FEATURE_RO_COMPAT_LARGE_FILE | EXT4_FEATURE_RO_COMPAT_HUGE_FILE | \
+    EXT4_FEATURE_RO_COMPAT_GDT_CSUM | EXT4_FEATURE_RO_COMPAT_DIR_NLINK | \
+    EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM)
 
 #define EXT2_FEATURE_COMPAT_SUPP    EXT2_FEATURE_COMPAT_EXT_ATTR
 #define EXT2_FEATURE_INCOMPAT_SUPP  (EXT2_FEATURE_INCOMPAT_FILETYPE| \

@@ -101,6 +101,7 @@
 #endif
 #if WITH_LK2ND_DEVICE
 #include <lk2nd/device.h>
+#include <lk2nd/device/keys.h>
 #endif
 #if WITH_LK2ND_BOOT
 #include <lk2nd/boot.h>
@@ -5650,6 +5651,23 @@ void aboot_init(const struct app_descriptor *app)
 #endif
 
 normal_boot:
+#if WITH_LK2ND_DEVICE && defined(LK2ND_BOOT_ESCAPE_MS)
+	/* Poll the live PMIC power key: KYF31 has no supported volume keypad.
+	 * Hold it for one second during the window to keep fastboot reachable. */
+	if (!boot_into_fastboot && !boot_into_recovery) {
+		unsigned int elapsed, held = 0;
+		dprintf(INFO, "Boot wait: %u ms; hold POWER for 1s for fastboot\n",
+			LK2ND_BOOT_ESCAPE_MS);
+		for (elapsed = 0; elapsed < LK2ND_BOOT_ESCAPE_MS; elapsed += 50) {
+			held = lk2nd_keys_pressed(KEY_POWER) ? held + 50 : 0;
+			if (held >= 1000) {
+				boot_into_fastboot = true;
+				break;
+			}
+			thread_sleep(50);
+		}
+	}
+#endif
 	if (!boot_into_fastboot)
 	{
 #if WITH_LK2ND_BOOT

@@ -1,0 +1,4 @@
+#define ERR_NOT_DIR -10
+#define ERR_RECURSE_TOO_DEEP -11
+#define ERR_NOT_FOUND -12
+#define ERR_NO_MEMORY -13

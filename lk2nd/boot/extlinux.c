@@ -679,10 +679,21 @@ void lk2nd_try_extlinux(const char *root)
 		return;
 	}
 
-	fs_stat_file(fileh, &stat);
+	ret = fs_stat_file(fileh, &stat);
+	if (ret < 0 || stat.size <= 0 || stat.size > 64 * 1024) {
+		fs_close_file(fileh);
+		return;
+	}
 	data = malloc(stat.size + 1);
-	fs_read_file(fileh, data, 0, stat.size);
+	if (!data) {
+		fs_close_file(fileh);
+		return;
+	}
+	ret = fs_read_file(fileh, data, 0, stat.size);
 	fs_close_file(fileh);
+	if (ret != stat.size)
+		goto error;
+	data[stat.size] = 0;
 
 	ret = parse_conf(data, stat.size, &label);
 	if (ret < 0)

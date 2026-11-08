@@ -117,6 +117,7 @@ void bcache_destroy(bcache_t _cache)
 		free(cache->blocks[i].ptr);
 	}
 
+	free(cache->blocks);
 	free(cache);
 }
 
