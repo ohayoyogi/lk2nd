@@ -5666,6 +5666,15 @@ normal_boot:
 			}
 			thread_sleep(50);
 		}
+		if (boot_into_fastboot) {
+			/* The fastboot menu would take the still-held key as "select"
+			 * on its first entry (Reboot): wait for the release first. */
+			dprintf(INFO, "Boot wait: POWER held, staying in fastboot\n");
+			for (elapsed = 0; elapsed < 30000 &&
+			     lk2nd_keys_pressed(KEY_POWER); elapsed += 50)
+				thread_sleep(50);
+			thread_sleep(200);	/* debounce */
+		}
 	}
 #endif
 	if (!boot_into_fastboot)
