@@ -107,6 +107,10 @@
 #include <lk2nd/boot.h>
 #endif
 
+#if WITH_LK2ND_DEVICE && defined(LK2ND_KYF31_PON_POLICY)
+#include "kyf31_pon.h"
+#endif
+
 extern  bool target_use_signed_kernel(void);
 extern void platform_uninit(void);
 extern void target_uninit(void);
@@ -5540,6 +5544,9 @@ void aboot_init(const struct app_descriptor *app)
 #if WITH_LK2ND
 	lk2nd_init();
 #endif
+#if WITH_LK2ND_DEVICE && defined(LK2ND_KYF31_PON_POLICY)
+	kyf31_pon_snapshot();
+#endif
 
 	/* Display splash screen if enabled */
 #if DISPLAY_SPLASH_SCREEN
@@ -5676,6 +5683,10 @@ normal_boot:
 			thread_sleep(200);	/* debounce */
 		}
 	}
+#endif
+#if WITH_LK2ND_DEVICE && defined(LK2ND_KYF31_PON_POLICY)
+	if (kyf31_pon_apply(reboot_mode, boot_into_fastboot, boot_into_recovery))
+		boot_into_fastboot = true;
 #endif
 	if (!boot_into_fastboot)
 	{

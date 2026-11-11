@@ -84,3 +84,8 @@ include $(if $(filter msm8660 msm8960, $(TARGET)), lk2nd/project/msm8x60-late.mk
 ifeq ($(EMMC_BOOT), 1)
 MODULES += lk2nd/boot
 endif
+
+# Opt-in KYF31 PM8916 diagnostics; 0 logs only, 1 also gates autoboot.
+ifdef LK2ND_KYF31_PON_POLICY
+DEFINES += LK2ND_KYF31_PON_POLICY=$(LK2ND_KYF31_PON_POLICY)
+endif

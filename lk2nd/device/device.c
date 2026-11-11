@@ -229,3 +229,8 @@ static void lk2nd_device_fastboot_register(void)
 		fastboot_publish("lk2nd:panel", lk2nd_dev.panel.name);
 }
 FASTBOOT_INIT(lk2nd_device_fastboot_register);
+
+const char *lk2nd_device_get_compatible(void)
+{
+	return lk2nd_dev.compatible;
+}
