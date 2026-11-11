@@ -80,7 +80,21 @@ static bool kyf31_pon_apply(unsigned reason, bool fastboot, bool recovery)
 		return true;
 	}
 	if (!allow && !fastboot && !recovery) {
-		dprintf(INFO, "KYF31 PON: no intentional boot; shutdown (charger present or absent)\n");
+		uint8_t trig = kyf31_pon_read(0x880);
+
+		/*
+		 * Powering off with the cable still present starts the phone
+		 * again through CBLPWR. Drop the charger triggers first; the
+		 * PMIC keeps them cleared until the battery is removed, and the
+		 * power key (and RTC/SMPL) still start the phone.
+		 */
+		if (kyf31_pon.valid) {
+			trig &= ~KYF31_PON_CHARGER;
+			spmi_reg_write(0, 0x880, &trig, 0);
+			trig = kyf31_pon_read(0x880);
+		}
+		dprintf(INFO, "KYF31 PON: charger-only start; shutdown (trigger=0x%02x)\n",
+			trig);
 		shutdown_device();
 		return true;
 	}

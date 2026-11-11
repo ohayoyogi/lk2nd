@@ -24,16 +24,33 @@ uint32_t spmi_reg_read(uint32_t slave, uint16_t addr, uint8_t *value, uint8_t pr
 	*value = registers[addr];
 	return addr == fail_addr;
 }
+uint32_t spmi_reg_write(uint32_t slave, uint16_t addr, uint8_t *value, uint8_t priority)
+{
+	assert(slave == 0 && priority == 0 && addr == 0x880);
+	registers[addr] = *value;
+	return 0;
+}
 int main(void)
 {
-	/* Battery insertion must shut down only in the enabled variant. */
+	/* A charger-only start shuts down only in the enabled variant, and
+	 * first drops the charger power-on triggers so it stays off. */
+	registers[0x808] = 0x40;
+	registers[0x880] = 0xfe;
 	kyf31_pon_snapshot();
 	kyf31_pon_apply(0, false, false);
 	assert(shutdowns == LK2ND_KYF31_PON_POLICY);
+	assert(registers[0x880] == (LK2ND_KYF31_PON_POLICY ? 0xa6 : 0xfe));
 	shutdowns = 0;
+	registers[0x880] = 0xfe;
 	/* Escape and explicit recovery always remain reachable. */
 	kyf31_pon_apply(0, true, false);
 	kyf31_pon_apply(0, false, true);
+	assert(!shutdowns);
+	assert(registers[0x880] == 0xfe);
+	/* A reboot with the cable present boots. */
+	registers[0x808] = 0x41;
+	kyf31_pon_snapshot();
+	assert(!kyf31_pon_apply(0, false, false));
 	assert(!shutdowns);
 	registers[0x808] = 0x80;
 	kyf31_pon_snapshot();
