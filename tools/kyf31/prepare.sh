@@ -16,6 +16,6 @@ label mainline
  linux zImage-dtb
  initrd initramfs.cpio.gz
  fdt kyf31.dtb
- append console=tty0 lk2nd.pass-simplefb clk_ignore_unused pd_ignore_unused loglevel=7 ignore_loglevel lk2nd.pass-ramoops=zap panic=5
+ append console=tty0 clk_ignore_unused pd_ignore_unused loglevel=7 ignore_loglevel lk2nd.pass-ramoops=zap panic=5
 CONF
 (cd "$out/payload" && sha256sum extlinux/* > SHA256SUMS && tar -czf "$out/extlinux-payload.tar.gz" extlinux SHA256SUMS)
