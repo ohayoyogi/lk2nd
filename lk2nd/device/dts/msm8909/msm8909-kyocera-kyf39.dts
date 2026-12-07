@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+/dts-v1/;
+#include <skeleton32.dtsi>
+#include <lk2nd.dtsi>
+
+/*
+ * KYF39 (GRATINA 4G, later board): the stock boot image carries Kyocera
+ * "kcBoard" entries with hardware platform 5, major revision 1 and 3.
+ */
+/ {
+	qcom,msm-id = <QCOM_ID_MSM8909 0>;
+	qcom,board-id = <0x100005 0>, <0x300005 0>;
+};
+
+&lk2nd {
+	kyocera-kyf39 {
+		model = "Kyocera Gratina 4G (KYF39)";
+		compatible = "kyocera,kyf39";
+		lk2nd,match-panel;
+
+		panel {
+			compatible = "kyocera,kyf39-panel", "lk2nd,panel";
+
+			qcom,mdss_dsi_kc_jdi_fwvga_video {
+				compatible = "kyocera,kyf39-jdi";
+			};
+
+			qcom,mdss_dsi_kc_djn1_fwvga_video {
+				compatible = "kyocera,kyf39-djn1";
+			};
+
+			qcom,mdss_dsi_kc_djn2_fwvga_video {
+				compatible = "kyocera,kyf39-djn2";
+			};
+		};
+	};
+};
